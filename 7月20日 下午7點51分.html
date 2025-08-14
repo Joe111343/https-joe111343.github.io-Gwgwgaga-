@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <title>3D 車遊戲完整版（本機草地貼圖版）</title>
+  <style>
+    html, body { margin: 0; overflow: hidden; background: #000; height: 100%; }
+    canvas { display: block; }
+    .btn {
+      position: absolute; width: 90px; height: 90px;
+      background: rgba(255,255,255,0.2); border-radius: 50%;
+      text-align: center; line-height: 90px;
+      font-size: 64px; color: white; user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+    }
+    #left  { left: 60px; bottom: 110px; }
+    #right { left: 130px; bottom: 110px; }
+    #up    { right: 130px; bottom: 180px; }
+    #down  { right: 130px; bottom: 80px; }
+    #switch { right: 50px; bottom: 50px; }
+    #score { position: absolute; top: 40px; left: 40px; color: white; font-family: monospace; font-size: 50px; user-select: none; }
+    #toggleLights { position: absolute; top: 40px; right: 40px; background: rgba(255,255,255,0.2); color: white; border: none; font-size: 46px; padding: 40px; border-radius: 38px; cursor: pointer; user-select: none; }
+  </style>
+</head>
+<body>
+<canvas id="three-canvas"></canvas>
+<div id="left" class="btn">←</div>
+<div id="right" class="btn">→</div>
+<div id="up" class="btn">↑</div>
+<div id="down" class="btn">↓</div>
+<div id="switch" class="btn">視</div>
+<div id="score">時間：0.0 秒</div>
+<button id="toggleLights">車燈</button>
+
+<audio id="engine-sound" src="https://cdn.pixabay.com/download/audio/2022/03/15/audio_47b5b71677.mp3?filename=engine-loop-131122.mp3" loop></audio>
+<audio id="brake-sound" src="https://cdn.pixabay.com/download/audio/2022/03/15/audio_6f7c0a6497.mp3?filename=car-brake-131123.mp3"></audio>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.154.0/build/three.min.js"></script>
+<script>
+let scene, camera, renderer, car, wheels = [], headlights = [];
+let keys = {}, startTime = Date.now();
+let velocity = new THREE.Vector3(), acceleration = new THREE.Vector3(), direction = new THREE.Vector3(0, 0, 1);
+let angle = 0, steer = 0, mass = 1.5, drag = 0.98, grip = 0.08;
+let cameraMode = 1;
+let engineSound, brakeSound;
+let isNight = true, ambientLight, sun;
+
+init();
+animate();
+
+function init() {
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x000010); // 夜晚背景
+
+  const textureLoader = new THREE.TextureLoader();
+  const grassTexture = textureLoader.load('grass.jpg');
+  grassTexture.wrapS = grassTexture.wrapT = THREE.RepeatWrapping;
+  grassTexture.repeat.set(100, 100);
+
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(500, 500),
+    new THREE.MeshStandardMaterial({ map: grassTexture })
+  );
+  ground.rotation.x = -Math.PI / 2;
+  scene.add(ground);
+
+  car = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(1, 0.5, 2),
+    new THREE.MeshStandardMaterial({ color: 0xff3333 })
+  );
+  body.position.y = 0.4;
+  car.add(body);
+
+  const wheelGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.1, 16);
+  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x222222 });
+  for (let dx of [-0.5, 0.5]) {
+    for (let dz of [-0.9, 0.9]) {
+      const wheel = new THREE.Mesh(wheelGeo, wheelMat);
+      wheel.rotation.z = Math.PI / 2;
+      wheel.position.set(dx, 0.2, dz);
+      wheels.push(wheel);
+      car.add(wheel);
+    }
+  }
+
+  // 車頭燈(聚光燈)
+  const headlight1 = new THREE.SpotLight(0xffffff, 1.5, 30, Math.PI / 6, 0.5);
+  const headlight2 = new THREE.SpotLight(0xffffff, 1.5, 30, Math.PI / 6, 0.5);
+  headlight1.position.set(-0.4, 0.4, -1);
+  headlight2.position.set(0.4, 0.4, -1);
+  headlight1.target.position.set(-0.4, 0.3, -2);
+  headlight2.target.position.set(0.4, 0.3, -2);
+  car.add(headlight1);
+  car.add(headlight2);
+  car.add(headlight1.target);
+  car.add(headlight2.target);
+  headlights.push(headlight1, headlight2);
+
+  car.position.y = 0.5;
+  scene.add(car);
+
+  sun = new THREE.DirectionalLight(0xffffff, 0.2);
+  sun.position.set(10, 20, 10);
+  scene.add(sun);
+
+  ambientLight = new THREE.AmbientLight(0x222222);
+  scene.add(ambientLight);
+
+  camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+  renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("three-canvas") });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+
+  engineSound = document.getElementById("engine-sound");
+  brakeSound = document.getElementById("brake-sound");
+  engineSound.volume = 0.3;
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  document.addEventListener("keydown", e => {
+    keys[e.key] = true;
+    if (e.key.toLowerCase() === "v") cameraMode = (cameraMode % 3) + 1;
+    if (e.key.toLowerCase() === "l") toggleLights();
+  });
+  document.addEventListener("keyup", e => keys[e.key] = false);
+
+  ["left", "right", "up", "down"].forEach(dir => {
+    const el = document.getElementById(dir);
+    el.addEventListener("touchstart", () => keys[dir] = true);
+    el.addEventListener("touchend", () => keys[dir] = false);
+  });
+  document.getElementById("switch").addEventListener("touchstart", () => cameraMode = (cameraMode % 3) + 1);
+  document.getElementById("toggleLights").addEventListener("click", toggleLights);
+
+  toggleLights(); // 初始開啟車燈
+}
+
+function toggleLights() {
+  isNight = !isNight;
+  scene.background = new THREE.Color(isNight ? 0x000010 : 0x87ceeb);
+  ambientLight.intensity = isNight ? 0.2 : 1.0;
+  sun.intensity = isNight ? 0.1 : 1.0;
+  headlights.forEach(l => l.visible = isNight);
+}
+
+function updatePhysics() {
+  steer = 0;
+  if (keys["ArrowLeft"] || keys.left) steer = 1;
+  if (keys["ArrowRight"] || keys.right) steer = -1;
+  let force = 0;
+  if (keys["ArrowUp"] || keys.up) force = 0.03;
+  if (keys["ArrowDown"] || keys.down) force = -0.02;
+
+  if (force > 0) {
+    if (engineSound.paused) engineSound.play();
+  } else {
+    engineSound.pause();
+    if (force < 0 && brakeSound.paused) brakeSound.play();
+  }
+
+  angle += steer * grip * velocity.length();
+  direction.set(Math.sin(angle), 0, Math.cos(angle));
+  acceleration.copy(direction).multiplyScalar(force / mass);
+  velocity.add(acceleration);
+  const aligned = direction.clone().multiplyScalar(velocity.length());
+  velocity.lerp(aligned, grip);
+  velocity.multiplyScalar(drag);
+  car.position.add(velocity);
+
+  car.position.y = 0.5;
+  car.rotation.set(0, angle, 0);
+  wheels.forEach(w => {
+    w.rotation.x += velocity.length() * 0.2;
+  });
+
+  if (cameraMode === 1) {
+    // 第一人稱視角：鏡頭放在車體稍前方
+    camera.position.copy(car.position)
+      .add(new THREE.Vector3(0, 0.5, 0))
+      .add(direction.clone().multiplyScalar(0.7));
+    const lookPos = car.position.clone().add(direction.clone().multiplyScalar(5)).add(new THREE.Vector3(0,0.5,0));
+    camera.lookAt(lookPos);
+  } else if (cameraMode === 2) {
+    // 第三人稱視角
+    camera.position.copy(car.position).add(new THREE.Vector3(0, 2.5, 0)).add(direction.clone().multiplyScalar(-5));
+    camera.lookAt(car.position.clone().add(new THREE.Vector3(0,0.5,0)));
+  } else {
+    // 上帝視角
+    camera.position.set(car.position.x, car.position.y + 20, car.position.z);
+    camera.lookAt(car.position);
+  }
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  updatePhysics();
+  renderer.render(scene, camera);
+  let elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
+  document.getElementById("score").innerText = `時間：${elapsed} 秒`;
+}
+</script>
+</body>
+</html>
